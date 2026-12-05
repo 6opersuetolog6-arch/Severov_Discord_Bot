@@ -39,6 +39,7 @@ MP_ROLE_IDS = {LEADER_ROLE_ID, DEPUTY_ROLE_ID, HIGH_RANK_ROLE_ID}
 SENIOR_ROLE_IDS = {LEADER_ROLE_ID, DEPUTY_ROLE_ID, HIGH_RANK_ROLE_ID}
 PROMOTION_REVIEW_ROLE_IDS = {LEADER_ROLE_ID, DEPUTY_ROLE_ID, HIGH_RANK_ROLE_ID}
 REPRIMAND_REVIEW_ROLE_IDS = {LEADER_ROLE_ID, DEPUTY_ROLE_ID}
+AFK_STAFF_ROLE_IDS = {LEADER_ROLE_ID, DEPUTY_ROLE_ID}
 
 # 1-й и 2-й ранги не имеют отдельной роли. 3-6 ранги сопоставлены ролям семьи.
 RANK_ROLE_IDS = {
@@ -761,9 +762,107 @@ class AFKReasonModal(discord.ui.Modal, title="Постановка в AFK"):
         await update_afk_panel(interaction.guild)
 
 
+class AFKUserSelect(discord.ui.Select):
+    def __init__(self, guild: discord.Guild | None, rows):
+        self.guild = guild
+        options: list[discord.SelectOption] = []
+        for row in rows:
+            member = guild.get_member(row["user_id"]) if guild else None
+            label = member.display_name if member else f"Пользователь {row['user_id']}"
+            options.append(
+                discord.SelectOption(
+                    label=label[:100],
+                    value=str(row["user_id"]),
+                    description=(row["reason"] or None)[:100] if row["reason"] else None,
+                )
+            )
+        if not options:
+            options.append(
+                discord.SelectOption(
+                    label="Список AFK пуст", value="__none__", description="Никто не в AFK"
+                )
+            )
+        super().__init__(
+            placeholder="Выберите пользователя для кика с AFK",
+            min_values=1,
+            max_values=1,
+            options=options,
+            custom_id="severov:afk:kick_select",
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        view = self.view
+        if not allowed(interaction, AFK_STAFF_ROLE_IDS):
+            return await interaction.response.send_message(
+                "Только Лидер и Заместитель Лидера могут кикать с AFK.", ephemeral=True
+            )
+        if self.values[0] == "__none__":
+            view.selected_user_id = None
+            return await interaction.response.send_message("В списке AFK сейчас никого нет.", ephemeral=True)
+        view.selected_user_id = int(self.values[0])
+        member = self.guild.get_member(view.selected_user_id) if self.guild else None
+        return await interaction.response.send_message(
+            f"Выбрано: {member.mention if member else view.selected_user_id}.\n"
+            "Теперь нажмите «Кикнуть с AFK», чтобы подтвердить.",
+            ephemeral=True,
+        )
+
+
 class AFKView(discord.ui.View):
-    def __init__(self):
+    def __init__(self, guild: discord.Guild | None = None):
         super().__init__(timeout=None)
+        self.guild = guild
+        self.selected_user_id: int | None = None
+        self._rebuild_select()
+
+    def _rebuild_select(self):
+        for child in list(self.children):
+            if isinstance(child, discord.ui.Select):
+                self.remove_item(child)
+        with db() as con:
+            rows = con.execute("SELECT user_id, reason FROM afk ORDER BY since LIMIT 25").fetchall()
+        self.add_item(AFKUserSelect(self.guild, rows))
+
+    @discord.ui.button(label="Кикнуть с AFK", style=discord.ButtonStyle.danger, emoji="👢", custom_id="severov:afk:kick")
+    async def kick(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not allowed(interaction, AFK_STAFF_ROLE_IDS):
+            return await interaction.response.send_message(
+                "Эта кнопка доступна только Лидеру и Заместителю Лидера.", ephemeral=True
+            )
+        if self.selected_user_id is None:
+            return await interaction.response.send_message(
+                "Сначала выберите пользователя в меню выше.", ephemeral=True
+            )
+        with db() as con:
+            row = con.execute("SELECT reason FROM afk WHERE user_id=?", (self.selected_user_id,)).fetchone()
+            con.execute("DELETE FROM afk WHERE user_id=?", (self.selected_user_id,))
+        kicked_id = self.selected_user_id
+        self.selected_user_id = None
+        if interaction.guild:
+            await update_afk_panel(interaction.guild)
+        if not row:
+            return await interaction.response.send_message(
+                "Этого пользователя нет в списке AFK.", ephemeral=True
+            )
+        member = interaction.guild.get_member(kicked_id) if interaction.guild else None
+        if member:
+            try:
+                await member.send("Вы были кикнуты с AFK старшим составом семьи Severov.")
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+        if interaction.guild:
+            await notify_log(
+                interaction.guild,
+                base_embed(
+                    "AFK | Кик с AFK",
+                    f"Модератор: {interaction.user.mention}\n"
+                    f"Пользователь: <@{kicked_id}> (`{kicked_id}`)\n"
+                    f"Причина AFK: {discord.utils.escape_markdown(row['reason'])}",
+                ),
+            )
+        return await interaction.response.send_message(
+            f"Пользователь <@{kicked_id}> кикнут с AFK.", ephemeral=True
+        )
 
     @discord.ui.button(label="Встать в AFK", style=discord.ButtonStyle.primary, emoji="🌙", custom_id="severov:afk:add")
     async def add(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -781,7 +880,8 @@ async def afk_embed(guild: discord.Guild):
     with db() as con:
         rows = con.execute("SELECT * FROM afk ORDER BY since").fetchall()
     embed = base_embed("AFK | Список отсутствующих",
-                       "Нажмите **«Встать в AFK»**, чтобы указать причину, или **«Выйти с AFK»**, чтобы вернуться.")
+                       "Нажмите **«Встать в AFK»**, чтобы указать причину, или **«Выйти с AFK»**, чтобы вернуться.\n"
+                       "Лидер и Заместитель Лидера могут кикнуть с AFK через меню под панелью.")
     if rows:
         lines = []
         for row in rows:
@@ -801,7 +901,7 @@ async def afk_embed(guild: discord.Guild):
 
 async def update_afk_panel(guild: discord.Guild | None):
     if guild:
-        await ensure_panel(guild, AFK_CHANNEL_ID, "AFK | Список отсутствующих", await afk_embed(guild), AFKView())
+        await ensure_panel(guild, AFK_CHANNEL_ID, "AFK | Список отсутствующих", await afk_embed(guild), AFKView(guild))
 
 
 # ----------------------------- СТАРШИЙ СОСТАВ ------------------------------
