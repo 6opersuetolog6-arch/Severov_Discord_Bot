@@ -142,7 +142,7 @@ async def get_text_channel(guild: discord.Guild, channel_id: int):
     try:
         channel = await guild.fetch_channel(channel_id)
         return channel if isinstance(channel, discord.TextChannel) else None
-    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException, discord.InvalidData):
         return None
 
 
