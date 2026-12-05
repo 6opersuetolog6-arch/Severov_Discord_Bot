@@ -40,6 +40,8 @@ SENIOR_ROLE_IDS = {LEADER_ROLE_ID, DEPUTY_ROLE_ID, HIGH_RANK_ROLE_ID}
 PROMOTION_REVIEW_ROLE_IDS = {LEADER_ROLE_ID, DEPUTY_ROLE_ID, HIGH_RANK_ROLE_ID}
 REPRIMAND_REVIEW_ROLE_IDS = {LEADER_ROLE_ID, DEPUTY_ROLE_ID}
 AFK_STAFF_ROLE_IDS = {LEADER_ROLE_ID, DEPUTY_ROLE_ID}
+# moderator_id -> target_user_id для кика с AFK (сохраняет выбор между селектом и кнопкой)
+AFK_KICK_SELECTION: dict[int, int] = {}
 
 # 1-й и 2-й ранги не имеют отдельной роли. 3-6 ранги сопоставлены ролям семьи.
 RANK_ROLE_IDS = {
@@ -791,18 +793,18 @@ class AFKUserSelect(discord.ui.Select):
         )
 
     async def callback(self, interaction: discord.Interaction):
-        view = self.view
         if not allowed(interaction, AFK_STAFF_ROLE_IDS):
             return await interaction.response.send_message(
                 "Только Лидер и Заместитель Лидера могут кикать с AFK.", ephemeral=True
             )
         if self.values[0] == "__none__":
-            view.selected_user_id = None
+            AFK_KICK_SELECTION.pop(interaction.user.id, None)
             return await interaction.response.send_message("В списке AFK сейчас никого нет.", ephemeral=True)
-        view.selected_user_id = int(self.values[0])
-        member = self.guild.get_member(view.selected_user_id) if self.guild else None
+        target_id = int(self.values[0])
+        AFK_KICK_SELECTION[interaction.user.id] = target_id
+        member = self.guild.get_member(target_id) if self.guild else None
         return await interaction.response.send_message(
-            f"Выбрано: {member.mention if member else view.selected_user_id}.\n"
+            f"Выбрано: {member.mention if member else target_id}.\n"
             "Теперь нажмите «Кикнуть с AFK», чтобы подтвердить.",
             ephemeral=True,
         )
@@ -812,7 +814,6 @@ class AFKView(discord.ui.View):
     def __init__(self, guild: discord.Guild | None = None):
         super().__init__(timeout=None)
         self.guild = guild
-        self.selected_user_id: int | None = None
         self._rebuild_select()
 
     def _rebuild_select(self):
@@ -829,15 +830,14 @@ class AFKView(discord.ui.View):
             return await interaction.response.send_message(
                 "Эта кнопка доступна только Лидеру и Заместителю Лидера.", ephemeral=True
             )
-        if self.selected_user_id is None:
+        kicked_id = AFK_KICK_SELECTION.pop(interaction.user.id, None)
+        if kicked_id is None:
             return await interaction.response.send_message(
                 "Сначала выберите пользователя в меню выше.", ephemeral=True
             )
         with db() as con:
-            row = con.execute("SELECT reason FROM afk WHERE user_id=?", (self.selected_user_id,)).fetchone()
-            con.execute("DELETE FROM afk WHERE user_id=?", (self.selected_user_id,))
-        kicked_id = self.selected_user_id
-        self.selected_user_id = None
+            row = con.execute("SELECT reason FROM afk WHERE user_id=?", (kicked_id,)).fetchone()
+            con.execute("DELETE FROM afk WHERE user_id=?", (kicked_id,))
         if interaction.guild:
             await update_afk_panel(interaction.guild)
         if not row:
