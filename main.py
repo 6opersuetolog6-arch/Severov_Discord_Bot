@@ -499,7 +499,7 @@ def promotion_criteria(rank: int) -> str:
         1: "• Сменить фамилию персонажа на **Severov**.",
         2: "• Отыграть **2 МП**.\n• Отыграть **4 арены**: 2 спешик / 2 сайга.",
         3: "• Отыграть **5 МП**.\n• Отыграть **6 арен**: 3 спешик / 3 сайга.",
-        4: "• Критерии следующего ранга не были указаны в исходных правилах. Приложите отчёт, решение принимает старший состав.",
+        4: "• Отыграть **10 МП**.\n• Отыграть **10 арен**: 5 спешик / 5 сайга.",
         5: "• Позвать в семью **3 человек**, которых обзвонят действующие Recruit.\n• Пройти обзвон и получить одобрение Leader, Deputy Leader и High Rank.",
     }
     return rules.get(rank, "Критерии не указаны.")
@@ -1012,6 +1012,20 @@ async def on_member_remove(member: discord.Member):
 async def on_guild_join(guild: discord.Guild):
     await ensure_all_panels(guild)
 
+@bot.event
+async def on_member_join(member: discord.Member):
+    try:
+        await member.edit(
+            nick="Nick Name | Имя IRL",
+            reason="Автоматическая установка ника"
+        )
+        print(f"Ник установлен для {member.name}")
+
+    except discord.Forbidden:
+        print(f"Нет прав на изменение ника: {member.name}")
+
+    except discord.HTTPException as error:
+        print(f"Ошибка: {error}")
 
 # ----------------------------- SLASH COMMAND -------------------------------
 @bot.tree.command(name="мп", description="Создать мероприятие семьи Severov")
